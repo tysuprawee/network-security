@@ -16,11 +16,11 @@ python make_cert.py
 
 ## Run
 
-Create accounts locally before starting the server.
+Create accounts on the server machine before starting the server (each asks for a password):
 
 ```bash
-python server.py add-user alice
-python server.py add-user bob
+python server.py adduser alice
+python server.py adduser bob
 ```
 
 Start the server, then the CLI in a second terminal:
@@ -33,7 +33,8 @@ python server.py
 python client.py
 ```
 
-In the CLI, `ping` checks the HTTPS connection and `quit` exits.
+In the CLI, `ping` checks the HTTPS connection, `whoami` shows the logged-in account, and `quit` exits.
+Sessions last 15 minutes. After 5 wrong passwords, an account is locked for 15 minutes.
 You can also open https://127.0.0.1:8443 in a browser; it will warn about the self-signed certificate.
 
 ### Object commands
@@ -62,6 +63,30 @@ The CLI keeps password-encrypted private keys and its version history in
 history after restarting the CLI.
 
 Run the HTTPS integration tests with `python -m unittest -v`.
+
+## Shared server over Tailscale
+
+One laptop runs the server. Everyone else reaches it through Tailscale, a free private network between devices, from any Wi-Fi.
+
+Everyone installs Tailscale (https://tailscale.com/download) and signs in. The server owner then shares the server laptop with each person in the Tailscale admin console (Machines → the laptop → Share).
+
+On the server laptop, find its Tailscale IP (`tailscale ip -4`, or the Tailscale menu bar icon), then:
+
+```bash
+python make_cert.py <tailscale-ip>
+cp certs/cert.pem server-cert.pem
+STORE_HOST=<tailscale-ip> caffeinate -i python server.py
+```
+
+Commit `server-cert.pem` so everyone has it. The private key in `certs/` never leaves the laptop. Create each person's account there with `python server.py adduser <name>`.
+
+On every other machine, from the repo folder:
+
+```bash
+STORE_URL=https://<tailscale-ip>:8443 STORE_CERT=server-cert.pem python client.py
+```
+
+The server is only reachable while that laptop is on and running it.
 
 ## Files
 

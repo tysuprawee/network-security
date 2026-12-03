@@ -3,10 +3,12 @@
 #   certs/cert.pem  (the server presents it; the CLI trusts only this file)
 #   certs/key.pem   (the server's private key; stays on the server)
 # Run once: python make_cert.py
+# For the shared server, add its Tailscale IP: python make_cert.py 100.x.y.z
 
 import datetime
 import ipaddress
 import os
+import sys
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -18,8 +20,10 @@ CERT_FILE = os.path.join(CERT_DIR, "cert.pem")
 KEY_FILE = os.path.join(CERT_DIR, "key.pem")
 
 
-def main():
+def main(extra_ips=()):
     os.makedirs(CERT_DIR, exist_ok=True)
+    names = [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+    names += [x509.IPAddress(ipaddress.ip_address(ip)) for ip in extra_ips]
 
     key = ec.generate_private_key(ec.SECP256R1())
     public_key = key.public_key()
@@ -34,13 +38,7 @@ def main():
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=365))
-        .add_extension(
-            x509.SubjectAlternativeName([
-                x509.DNSName("localhost"),
-                x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-            ]),
-            critical=False,
-        )
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
         # Self-signed, so it is its own CA. Newer Python versions check these fields strictly.
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .add_extension(
@@ -73,4 +71,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

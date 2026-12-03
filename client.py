@@ -2,6 +2,7 @@
 # Run: python client.py   (the server must be running)
 
 import cmd
+import os
 import shlex
 import time
 from datetime import datetime, timezone
@@ -18,9 +19,10 @@ from objects import Objects
 from utils import deserialize_command, serialize_command
 
 BASE_DIR = Path(__file__).resolve().parent
-SERVER_URL = "https://127.0.0.1:8443"
+# Defaults point at a server on this laptop. For the shared server, set STORE_URL and STORE_CERT.
+SERVER_URL = os.environ.get("STORE_URL", "https://127.0.0.1:8443")
 # Trust only our own server certificate (created by make_cert.py).
-CERT_FILE = BASE_DIR / "certs" / "cert.pem"
+CERT_FILE = os.environ.get("STORE_CERT", BASE_DIR / "certs" / "cert.pem")
 STATE_FILE = BASE_DIR / "client-data" / "state.sqlite3"
 
 
@@ -55,7 +57,7 @@ class Client(cmd.Cmd):
 
     def request(self, method, path, fields=None):
         response = self.http.request(
-            method, self.server_url + path, timeout=15, allow_redirects=False,
+            method, self.server_url + "/api" + path, timeout=15, allow_redirects=False,
             data=None if fields is None else serialize_command(fields),
             headers={"Content-Type": "application/json"},
         )
@@ -116,6 +118,10 @@ class Client(cmd.Cmd):
         self.http.cookies.clear()
         self.username = self.signing_key = self.wrapping_key = None
         print("Logged out.")
+
+    def do_whoami(self, arg):
+        """whoami: show the logged-in account (needs a valid session)."""
+        print(self.request("GET", "/whoami")["username"])
 
     def do_ping(self, arg):
         """ping: check that the server is reachable over HTTPS."""

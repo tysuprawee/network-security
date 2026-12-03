@@ -10,15 +10,15 @@ CREATE TABLE IF NOT EXISTS accounts (
     username TEXT PRIMARY KEY,
     password_hash TEXT NOT NULL,
     failed_logins INTEGER NOT NULL DEFAULT 0,
-    retry_after INTEGER NOT NULL DEFAULT 0,
+    last_failed_at REAL NOT NULL DEFAULT 0,
     signing_key BLOB,
     wrapping_key BLOB
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
-    token_hash BLOB PRIMARY KEY,
+    token TEXT PRIMARY KEY,
     username TEXT NOT NULL REFERENCES accounts(username),
-    expires_at INTEGER NOT NULL
+    expires_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS objects (
