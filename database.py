@@ -70,7 +70,7 @@ def upgrade_auth_schema(db):
 
         session_columns = {row["name"] for row in db.execute("PRAGMA table_info(sessions)")}
         if "token" in session_columns:
-            # Revoke old tokens in case the plaintext values were copied from the database.
+            # Force a new login for tokens previously stored in plaintext.
             db.execute("DELETE FROM sessions")
             db.execute("ALTER TABLE sessions RENAME COLUMN token TO token_hash")
 

@@ -1,7 +1,5 @@
-# fa26cnt5410 project - utils.py
-
-import json
 import base64
+import json
 import os
 
 
@@ -35,34 +33,35 @@ def b64_to_bytes(data):
 
 
 def serialize_command(command_dc):
-    def _recurse_b64(value):
+    """Encode byte fields as Base64 and sort keys for signatures."""
+    def encode_fields(value):
         if isinstance(value, dict):
             result = {}
 
             for key, item in value.items():
                 if key.endswith("_b64"):
                     raise ValueError("Keys ending in _b64 are reserved")
-                
+
                 if isinstance(item, bytes):
                     result[f"{key}_b64"] = bytes_to_b64(item)
                 else:
-                    result[key] = _recurse_b64(item)
+                    result[key] = encode_fields(item)
 
             return result
 
         if isinstance(value, list):
-            return [_recurse_b64(item) for item in value]
+            return [encode_fields(item) for item in value]
 
         if isinstance(value, bytes):
             raise TypeError("Bytes must be stored under a dictionary key")
 
         return value
-    
-    command_dc_b64 = _recurse_b64(command_dc)
-    return json.dumps(command_dc_b64, sort_keys=True, allow_nan=False)
+
+    return json.dumps(encode_fields(command_dc), sort_keys=True, allow_nan=False)
 
 
 def deserialize_command(text):
+    """Decode byte fields and reject duplicate keys."""
     def _decode_object(pairs):
         result = {}
 
@@ -79,7 +78,7 @@ def deserialize_command(text):
             result[key] = value
 
         return result
-    
+
     command = json.loads(text, object_pairs_hook=_decode_object)
     if not isinstance(command, dict):
         raise ValueError("Command must be a dictionary")
