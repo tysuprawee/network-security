@@ -16,6 +16,13 @@ python make_cert.py
 
 ## Run
 
+Create accounts locally before starting the server.
+
+```bash
+python server.py add-user alice
+python server.py add-user bob
+```
+
 Start the server, then the CLI in a second terminal:
 
 ```bash
@@ -28,6 +35,33 @@ python client.py
 
 In the CLI, `ping` checks the HTTPS connection and `quit` exits.
 You can also open https://127.0.0.1:8443 in a browser; it will warn about the self-signed certificate.
+
+### Object commands
+
+Open a CLI session for each account and log in once to register its public keys.
+Replace `ID` with the object ID printed by `upload`. Quote paths that contain spaces.
+
+```text
+login alice
+upload notes.txt
+list
+download ID notes-copy.txt
+replace ID notes-updated.txt
+share ID bob 15
+delete ID 2
+logout
+```
+
+The sharing duration is in minutes. Bob can list and download the shared object
+until the grant expires. The number passed to `delete` is the expected current
+version, which upload, download, and replace print.
+
+The server keeps SQLite records and encrypted object files in `server-data/`.
+The CLI keeps password-encrypted private keys and its version history in
+`client-data/`. Keep that directory to continue using the same keys and version
+history after restarting the CLI.
+
+Run the HTTPS integration tests with `python -m unittest -v`.
 
 ## Files
 

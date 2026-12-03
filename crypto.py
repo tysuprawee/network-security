@@ -15,6 +15,7 @@ import utils
 SECURE_STORAGE_PAYLOAD_PREFIX = b"secure-storage-payload-v1\x00"
 SECURE_STORAGE_OBJECT_PREFIX = b"secure-storage-object-v1\x00"
 SECURE_STORAGE_CEK_WRAP_PREFIX = b"secure-storage-cek-wrap-v1\x00"
+GRANT_PREFIX = b"secure-storage-share-grant-v1\x00"
 
 def get_keypair(username, password, salt, iterations=100000):
     """
@@ -48,73 +49,57 @@ def get_keypair(username, password, salt, iterations=100000):
     return ed25519_priv, x25519_priv 
 
 
-def sign_encrypt(object_id_bytes, data, private_key):
-    """
-    Sign the plaintext with Ed25519 private key, then
-    encrypt data with a randomly generated CEK using AES-GCM.
-    Returns (ciphertext, cek)
-    """
-    assert isinstance(data, bytes) and len(data) > 0, "Data must be bytes"
-    assert isinstance(object_id_bytes, bytes) and len(object_id_bytes) > 0, "Object id must be bytes"
-    assert private_key is not None, "Private key must not be None"
-
-    # 0. associated_data
-    associated_data = SECURE_STORAGE_OBJECT_PREFIX + object_id_bytes
-
-    # 1. Sign and pack the payload
-    signature = private_key.sign(SECURE_STORAGE_PAYLOAD_PREFIX + data)
-    payload_bytes = data + signature
-    
-    # 2. Generate a fresh Content Encryption Key (CEK) and a nonce
-    cek = AESGCM.generate_key(bit_length=256)
-    nonce_bytes = secrets.token_bytes(12)
-
-    # 3. Encrypt payload once using AES-GCM
-    ciphertext_bytes = AESGCM(cek).encrypt(nonce_bytes, payload_bytes, associated_data=associated_data)
-    
-    return (nonce_bytes + ciphertext_bytes), cek
+def object_context(object_id, version):
+    return (
+        SECURE_STORAGE_OBJECT_PREFIX
+        + len(object_id).to_bytes(4, "big")
+        + object_id
+        + version.to_bytes(8, "big")
+    )
 
 
-def decrypt_verify(object_id_bytes, ciphertext, cek, public_key):
-    """
-    Decrypt ciphertext using CEK with AES-GCM,
-    then verify signature with Ed25519 public key.
-    Returns plaintext on success or None and an error message on failure.
-    """
-    assert isinstance(object_id_bytes, bytes) and len(object_id_bytes) > 0, "Object id must be bytes"
-    assert isinstance(ciphertext, bytes) and len(ciphertext) > 0, "Ciphertext must be bytes"
-    assert isinstance(cek, bytes) and len(cek) > 0, "CEK must be bytes"
-    assert public_key is not None, "Public key must not be None"
+def sign_encrypt(object_id_bytes, data, private_key, *, version=1, cek=None):
+    """Return the signed nonce and ciphertext, plus the object key."""
+    if cek is None:
+        cek = AESGCM.generate_key(bit_length=256)
+    context = object_context(object_id_bytes, version)
+    nonce = secrets.token_bytes(12)
+    encrypted = nonce + AESGCM(cek).encrypt(nonce, data, context)
+    signature = private_key.sign(SECURE_STORAGE_PAYLOAD_PREFIX + context + encrypted)
+    return encrypted + signature, cek
 
-    associated_data = SECURE_STORAGE_OBJECT_PREFIX + object_id_bytes
 
-    if len(ciphertext) < 92: # 12 (nonce) + 16 (GCM) + 64 (sig)
-        return None, "invalid ciphertext!"
+def verify_object_signature(object_id_bytes, ciphertext, public_key, *, version=1):
+    if not isinstance(ciphertext, bytes) or len(ciphertext) < 12 + 16 + 64:
+        raise ValueError("invalid object ciphertext")
+    context = object_context(object_id_bytes, version)
+    encrypted, signature = ciphertext[:-64], ciphertext[-64:]
+    public_key.verify(signature, SECURE_STORAGE_PAYLOAD_PREFIX + context + encrypted)
 
-    if len(cek) != 32:
-        return None, "invalid cek!"
 
-    # extract nonce and ciphertext bytes
-    nonce_bytes = ciphertext[:12]
-    ciphertext_bytes = ciphertext[12:]
-
+def decrypt_verify(object_id_bytes, ciphertext, cek, public_key, *, version=1):
+    """Verify the signed object and return its authenticated plaintext."""
     try:
-        decrypted_payload_bytes = AESGCM(cek).decrypt(nonce_bytes, ciphertext_bytes, associated_data=associated_data)
-    except InvalidTag:
-        return None, "invalid tag!"
-    
-    if len(decrypted_payload_bytes) < 64:
-        return None, "missing or truncated signature!"
-
-    data = decrypted_payload_bytes[:-64]
-    signature = decrypted_payload_bytes[-64:]
-
-    try:
-        public_key.verify(signature, SECURE_STORAGE_PAYLOAD_PREFIX + data)
-    except InvalidSignature:
-        return None, "invalid signature!"
-    
+        verify_object_signature(object_id_bytes, ciphertext, public_key, version=version)
+        context = object_context(object_id_bytes, version)
+        data = AESGCM(cek).decrypt(ciphertext[:12], ciphertext[12:-64], context)
+    except (InvalidSignature, InvalidTag, ValueError):
+        return None, "object failed verification"
     return data, "ok"
+
+
+def sign_grant(grant, private_key):
+    message = utils.serialize_command(grant).encode("utf-8")
+    return {**grant, "signature": private_key.sign(GRANT_PREFIX + message)}
+
+
+def verify_grant(grant, public_key):
+    message = {key: value for key, value in grant.items() if key != "signature"}
+    signature = grant.get("signature")
+    if not isinstance(signature, bytes):
+        raise ValueError("missing grant signature")
+    public_key.verify(signature, GRANT_PREFIX + utils.serialize_command(message).encode("utf-8"))
+
 
 def wrap_cek(object_id_bytes, cek, recipient_public_keys):
     """
