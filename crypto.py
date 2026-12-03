@@ -5,7 +5,6 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 import utils
 
@@ -18,30 +17,6 @@ NONCE_BYTES = 12
 GCM_TAG_BYTES = 16
 SIGNATURE_BYTES = 64
 OBJECT_KEY_BYTES = 32
-
-
-def get_keypair(username, password, salt, iterations=100000):
-    """Derive signing and wrapping private keys from a password and Base64 salt."""
-    assert isinstance(username, str) and len(username) > 0, "Username must be non-empty string"
-    assert isinstance(password, str) and len(password) > 0, "Password must be non-empty string"
-    assert isinstance(salt, str) and len(salt) >= 12, "Salt must be non-empty string"
-
-    salt_bytes = utils.b64_to_bytes(salt)
-    assert len(salt_bytes) >= 16
-    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt_bytes, iterations=iterations)
-
-    username_bytes = username.encode('utf-8')
-    password_bytes = password.encode('utf-8')
-    # The length marks where the username ends and the password starts.
-    credentials = len(username_bytes).to_bytes(4, "big") + username_bytes + password_bytes
-    master_seed = kdf.derive(credentials)
-
-    ed25519_seed = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"ed25519-signing").derive(master_seed)
-    x25519_seed = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"x25519-encryption").derive(master_seed)
-
-    signing_key = ed25519.Ed25519PrivateKey.from_private_bytes(ed25519_seed)
-    wrapping_key = x25519.X25519PrivateKey.from_private_bytes(x25519_seed)
-    return signing_key, wrapping_key
 
 
 def object_context(object_id, version):

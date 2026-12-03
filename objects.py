@@ -1,4 +1,3 @@
-import os
 import secrets
 
 
@@ -7,34 +6,6 @@ class Objects:
     def new_id():
         """Generate a 32-character hexadecimal object ID."""
         return secrets.token_hex(16)
-
-    @staticmethod
-    def get_path(object_id, storage_root):
-        """Build the data and sidecar paths under the storage root."""
-        assert isinstance(object_id, str) and len(object_id) > 0, "Object ID must be non-empty string"
-        assert isinstance(storage_root, str) and len(storage_root) > 0, "Storage root must be non-empty string"
-        subdir = object_id[:2]
-        data_dir = os.path.join(storage_root, 'objects', subdir)
-        data_path = os.path.join(data_dir, object_id)
-        sidecar_path = data_path + '.json'
-        return data_path, sidecar_path
-
-    @staticmethod
-    def get_data(object_id_or_path):
-        """Read the raw bytes at the given path."""
-        assert isinstance(object_id_or_path, str) and len(object_id_or_path) > 0, "Path must be non-empty string"
-        assert os.path.exists(object_id_or_path), f"File not found: {object_id_or_path}"
-        with open(object_id_or_path, 'rb') as f:
-            return f.read()
-
-    @staticmethod
-    def write_data(object_id_or_path, data):
-        """Write raw bytes at the given path, creating parent directories."""
-        assert isinstance(object_id_or_path, str) and len(object_id_or_path) > 0, "Path must be non-empty string"
-        assert isinstance(data, bytes), "Data must be bytes"
-        os.makedirs(os.path.dirname(object_id_or_path), exist_ok=True)
-        with open(object_id_or_path, 'wb') as f:
-            f.write(data)
 
     @staticmethod
     def is_valid_id(object_id):
