@@ -78,8 +78,10 @@ def valid_version(version):
 def validate_wrapped_key(header, recipient_key):
     if not isinstance(header, dict) or header.keys() != WRAPPED_KEY_FIELDS.keys():
         abort(400, "Invalid wrapped object key.")
-    if any(not isinstance(header[name], bytes) or len(header[name]) != size
-           for name, size in WRAPPED_KEY_FIELDS.items()):
+    if any(
+        not isinstance(header[name], bytes) or len(header[name]) != size
+        for name, size in WRAPPED_KEY_FIELDS.items()
+    ):
         abort(400, "Invalid wrapped object key.")
     if header["recipient_public_key"] != recipient_key:
         abort(400, "Wrapped object key is for a different account.")
@@ -112,7 +114,7 @@ def discard_blob(path):
 
 
 def publish_blob(db, object_id, owner, version, wrapped_key, blob):
-    # Use a new file for every write so a failed replacement leaves the current file intact.
+    # Keep the current blob available until the replacement commits.
     blob_id = Objects.new_id()
     path = blob_path(blob_id)
     created = False
@@ -176,7 +178,7 @@ def download(object_id):
     username = authenticated_user()
     db = get_db()
     with db:
-        # Hold the version stable while reading the blob so replacement cannot remove it mid-read.
+        # A replacement could unlink this blob while the download is reading it.
         db.execute("BEGIN IMMEDIATE")
         row = find_object(object_id)
         result = {"id": object_id, "version": row["version"], "owner": row["owner"]}
@@ -248,10 +250,14 @@ def share(object_id):
     owner = authenticated_user()
     grant = read_message()
     recipient, expires_at = grant.get("recipient"), grant.get("expires_at")
-    if (grant.keys() != {"id", "recipient", "permission", "expires_at", "wrapped_key", "signature"}
-            or grant["id"] != object_id or grant["permission"] != "read"
-            or not valid_username(recipient) or not valid_version(expires_at)
-            or expires_at <= int(time.time())):
+    if (
+        grant.keys() != {"id", "recipient", "permission", "expires_at", "wrapped_key", "signature"}
+        or grant["id"] != object_id
+        or grant["permission"] != "read"
+        or not valid_username(recipient)
+        or not valid_version(expires_at)
+        or expires_at <= int(time.time())
+    ):
         abort(400, "Invalid or expired sharing grant.")
 
     db = get_db()

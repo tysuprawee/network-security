@@ -1,6 +1,3 @@
-# Secure object store - auth.py
-# Login, logout and sessions (issue #2).
-
 import hashlib
 import re
 import secrets
@@ -33,9 +30,10 @@ def add_user(username, password):
     db = get_db()
     try:
         with db:
-            # Werkzeug generates a random salt and hashes with scrypt.
-            db.execute("INSERT INTO accounts (username, password_hash) VALUES (?, ?)",
-                       (username, generate_password_hash(password)))
+            db.execute(
+                "INSERT INTO accounts (username, password_hash) VALUES (?, ?)",
+                (username, generate_password_hash(password)),
+            )
     except sqlite3.IntegrityError:
         raise ValueError(f"User {username} already exists") from None
 
@@ -46,7 +44,7 @@ def session_token_hash():
 
 
 def authenticated_user():
-    """Return the logged-in username. Without a valid, unexpired server-side session, stop with 401."""
+    """Find the account for the current session or return HTTP 401."""
     row = get_db().execute(
         "SELECT username FROM sessions WHERE token_hash = ? AND expires_at > ?",
         (session_token_hash(), time.time()),
@@ -79,7 +77,7 @@ def login():
     valid_password = check_password_hash(password_hash, password)
 
     with db:
-        # Recheck under the write lock after the expensive password verification.
+        # Another request may have locked the account while we checked the password.
         db.execute("BEGIN IMMEDIATE")
         now = int(time.time())
         user = db.execute("SELECT * FROM accounts WHERE username = ?", (username,)).fetchone()
@@ -111,10 +109,12 @@ def login():
             (hashlib.sha256(token.encode()).digest(), username, now + SESSION_SECONDS),
         )
 
-    resp = jsonify(username=username)
-    resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS,
-                    secure=True, httponly=True, samesite="Strict")
-    return resp
+    response = jsonify(username=username)
+    response.set_cookie(
+        SESSION_COOKIE, token, max_age=SESSION_SECONDS,
+        secure=True, httponly=True, samesite="Strict",
+    )
+    return response
 
 
 @auth.post("/logout")
@@ -124,9 +124,9 @@ def logout():
         db = get_db()
         with db:
             db.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
-    resp = jsonify(ok=True)
-    resp.delete_cookie(SESSION_COOKIE, secure=True, httponly=True, samesite="Strict")
-    return resp
+    response = jsonify(ok=True)
+    response.delete_cookie(SESSION_COOKIE, secure=True, httponly=True, samesite="Strict")
+    return response
 
 
 @auth.get("/whoami")

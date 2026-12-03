@@ -1,6 +1,3 @@
-# Secure object store - client.py
-# Run: python client.py   (the server must be running)
-
 import cmd
 import os
 import shlex
@@ -20,9 +17,7 @@ from objects import Objects
 from utils import deserialize_command, serialize_command
 
 BASE_DIR = Path(__file__).resolve().parent
-# Defaults point at a server on this laptop. For the shared server, set STORE_URL and STORE_CERT.
 SERVER_URL = os.environ.get("STORE_URL", "https://127.0.0.1:8443")
-# Trust only our own server certificate (created by make_cert.py).
 CERT_FILE = os.environ.get("STORE_CERT", BASE_DIR / "certs" / "cert.pem")
 STATE_FILE = BASE_DIR / "client-data" / "state.sqlite3"
 
@@ -34,14 +29,18 @@ class Client(cmd.Cmd):
     def __init__(self, server_url=SERVER_URL, cert_file=CERT_FILE, state_file=STATE_FILE):
         super().__init__()
         url = urlsplit(server_url)
-        if (url.scheme != "https" or not url.hostname or url.username is not None
-                or url.query or url.fragment):
+        if (
+            url.scheme != "https"
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+        ):
             raise ValueError("STORE_URL must be an HTTPS server URL without credentials, a query, or a fragment.")
         cert_path = str(cert_file)
         if not cert_path.strip():
             raise ValueError("STORE_CERT must point to the server certificate.")
         self.server_url = url.geturl().rstrip("/")
-        # Cookies live only in this session object, in memory.
         self.http = requests.Session()
         self.http.verify = cert_path
         self.state = ClientState(state_file)
@@ -65,7 +64,10 @@ class Client(cmd.Cmd):
 
     def request(self, method, path, fields=None):
         response = self.http.request(
-            method, self.server_url + "/api" + path, timeout=15, allow_redirects=False,
+            method,
+            self.server_url + "/api" + path,
+            timeout=15,
+            allow_redirects=False,
             data=None if fields is None else serialize_command(fields),
             headers={"Content-Type": "application/json"},
             verify=self.http.verify,
@@ -105,10 +107,11 @@ class Client(cmd.Cmd):
         self.request("POST", "/login", {"username": username, "password": password})
         try:
             signing, wrapping = self.state.keypair(username, password)
-            self.request("PUT", "/keys", {
+            public_keys = {
                 "signing_key": signing.public_key().public_bytes_raw(),
                 "wrapping_key": wrapping.public_key().public_bytes_raw(),
-            })
+            }
+            self.request("PUT", "/keys", public_keys)
         except Exception:
             self.http.cookies.clear()
             raise
@@ -125,7 +128,9 @@ class Client(cmd.Cmd):
         """logout: revoke the session and lock the local keys."""
         self.request("POST", "/logout")
         self.http.cookies.clear()
-        self.username = self.signing_key = self.wrapping_key = None
+        self.username = None
+        self.signing_key = None
+        self.wrapping_key = None
         print("Logged out.")
 
     def do_whoami(self, arg):
@@ -181,20 +186,26 @@ class Client(cmd.Cmd):
             wrapped_key = record.get("wrapped_key")
         else:
             grant = record.get("grant")
-            if (not isinstance(grant, dict) or grant.get("id") != object_id
-                    or grant.get("recipient") != self.username or grant.get("permission") != "read"
-                    or type(grant.get("expires_at")) is not int or grant["expires_at"] <= int(time.time())):
+            if (
+                not isinstance(grant, dict)
+                or grant.get("id") != object_id
+                or grant.get("recipient") != self.username
+                or grant.get("permission") != "read"
+                or type(grant.get("expires_at")) is not int
+                or grant["expires_at"] <= int(time.time())
+            ):
                 raise ValueError("Sharing grant is invalid or expired.")
             try:
                 verify_grant(grant, signing_key)
             except (InvalidSignature, ValueError):
                 raise ValueError("Sharing grant failed verification.") from None
             wrapped_key = grant.get("wrapped_key")
-        cek, error = unwrap_cek(bytes.fromhex(object_id), [wrapped_key], self.wrapping_key)
+        object_id_bytes = bytes.fromhex(object_id)
+        cek, error = unwrap_cek(object_id_bytes, [wrapped_key], self.wrapping_key)
         if cek is None:
             raise ValueError(error)
         plaintext, error = decrypt_verify(
-            bytes.fromhex(object_id), record.get("blob"), cek, signing_key, version=version
+            object_id_bytes, record.get("blob"), cek, signing_key, version=version
         )
         if plaintext is None:
             raise ValueError(error)

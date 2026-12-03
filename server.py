@@ -1,7 +1,3 @@
-# Secure object store - server.py
-# Run:          python server.py   (run `python make_cert.py` once first)
-# Add account:  python server.py adduser <username>
-
 import getpass
 import os
 import sys
@@ -17,7 +13,6 @@ from object_api import object_api
 BASE_DIR = Path(__file__).resolve().parent
 CERT_FILE = BASE_DIR / "certs" / "cert.pem"
 KEY_FILE = BASE_DIR / "certs" / "key.pem"
-# 127.0.0.1 = reachable from this laptop only. For the shared server, set STORE_HOST to the Tailscale IP.
 HOST = os.environ.get("STORE_HOST", "127.0.0.1")
 PORT = 8443
 

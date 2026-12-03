@@ -1,10 +1,3 @@
-# Secure object store - make_cert.py
-# Creates a self-signed certificate for the local server:
-#   certs/cert.pem  (the server presents it; the CLI trusts only this file)
-#   certs/key.pem   (the server's private key; stays on the server)
-# Run once: python make_cert.py
-# For the shared server, add its Tailscale IP: python make_cert.py 100.x.y.z
-
 import datetime
 import ipaddress
 import os
@@ -21,6 +14,7 @@ KEY_FILE = os.path.join(CERT_DIR, "key.pem")
 
 
 def main(extra_ips=()):
+    """Create the server certificate and key, with optional addresses for remote access."""
     os.makedirs(CERT_DIR, exist_ok=True)
     names = [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
     names += [x509.IPAddress(ipaddress.ip_address(ip)) for ip in extra_ips]
@@ -39,13 +33,19 @@ def main(extra_ips=()):
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=365))
         .add_extension(x509.SubjectAlternativeName(names), critical=False)
-        # Self-signed, so it is its own CA. Newer Python versions check these fields strictly.
+        # The client uses this self-signed certificate as its trust anchor.
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .add_extension(
             x509.KeyUsage(
-                digital_signature=True, key_cert_sign=True,
-                content_commitment=False, key_encipherment=False, data_encipherment=False,
-                key_agreement=False, crl_sign=False, encipher_only=False, decipher_only=False,
+                digital_signature=True,
+                key_cert_sign=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
             ),
             critical=True,
         )
@@ -58,7 +58,7 @@ def main(extra_ips=()):
     with open(CERT_FILE, "wb") as f:
         f.write(cert.public_bytes(serialization.Encoding.PEM))
 
-    # Private key readable by the owner only.
+    # Create the private key with owner-only permissions.
     fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(key.private_bytes(
