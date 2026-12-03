@@ -10,13 +10,13 @@ CREATE TABLE IF NOT EXISTS accounts (
     username TEXT PRIMARY KEY,
     password_hash TEXT NOT NULL,
     failed_logins INTEGER NOT NULL DEFAULT 0,
-    last_failed_at REAL NOT NULL DEFAULT 0,
+    retry_after INTEGER NOT NULL DEFAULT 0,
     signing_key BLOB,
     wrapping_key BLOB
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
-    token TEXT PRIMARY KEY,
+    token_hash BLOB PRIMARY KEY,
     username TEXT NOT NULL REFERENCES accounts(username),
     expires_at REAL NOT NULL
 );
@@ -56,7 +56,23 @@ def init_database(app, data_dir):
     app.config.update(DATABASE=data_dir / "store.sqlite3", BLOB_DIR=blob_dir)
     with closing(connect(app.config["DATABASE"])) as db:
         db.executescript(SCHEMA)
+        upgrade_auth_schema(db)
     app.teardown_appcontext(close_db)
+
+
+def upgrade_auth_schema(db):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        account_columns = {row["name"] for row in db.execute("PRAGMA table_info(accounts)")}
+        if "retry_after" not in account_columns:
+            db.execute("ALTER TABLE accounts ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE accounts SET failed_logins = 0")
+
+        session_columns = {row["name"] for row in db.execute("PRAGMA table_info(sessions)")}
+        if "token" in session_columns:
+            # Revoke old tokens in case the plaintext values were copied from the database.
+            db.execute("DELETE FROM sessions")
+            db.execute("ALTER TABLE sessions RENAME COLUMN token TO token_hash")
 
 
 def get_db():

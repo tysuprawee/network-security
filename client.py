@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 from getpass import getpass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 from cryptography.exceptions import InvalidSignature
@@ -32,10 +33,17 @@ class Client(cmd.Cmd):
 
     def __init__(self, server_url=SERVER_URL, cert_file=CERT_FILE, state_file=STATE_FILE):
         super().__init__()
+        url = urlsplit(server_url)
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.query or url.fragment):
+            raise ValueError("STORE_URL must be an HTTPS server URL without credentials, a query, or a fragment.")
+        cert_path = str(cert_file)
+        if not cert_path.strip():
+            raise ValueError("STORE_CERT must point to the server certificate.")
+        self.server_url = url.geturl().rstrip("/")
         # Cookies live only in this session object, in memory.
         self.http = requests.Session()
-        self.http.verify = str(cert_file)
-        self.server_url = server_url
+        self.http.verify = cert_path
         self.state = ClientState(state_file)
         self.username = None
         self.signing_key = None
@@ -60,6 +68,7 @@ class Client(cmd.Cmd):
             method, self.server_url + "/api" + path, timeout=15, allow_redirects=False,
             data=None if fields is None else serialize_command(fields),
             headers={"Content-Type": "application/json"},
+            verify=self.http.verify,
         )
         if not 200 <= response.status_code < 300:
             try:
@@ -125,7 +134,9 @@ class Client(cmd.Cmd):
 
     def do_ping(self, arg):
         """ping: check that the server is reachable over HTTPS."""
-        response = self.http.get(self.server_url + "/", timeout=5)
+        response = self.http.get(
+            self.server_url + "/", timeout=5, allow_redirects=False, verify=self.http.verify,
+        )
         print(f"Server replied {response.status_code}.")
 
     def encrypt_file(self, object_id, path, version, cek=None):
@@ -250,4 +261,8 @@ class Client(cmd.Cmd):
 
 
 if __name__ == "__main__":
-    Client().cmdloop()
+    try:
+        client = Client()
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    client.cmdloop()

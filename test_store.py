@@ -50,7 +50,8 @@ class ObjectStoreTest(unittest.TestCase):
         return output.getvalue().split()[0]
 
     def test_encrypted_workflow_with_expiring_sharing(self):
-        alice, bob = self.client("alice"), self.client("bob")
+        with patch.dict("os.environ", {"REQUESTS_CA_BUNDLE": str(self.root / "unrelated.pem")}):
+            alice, bob = self.client("alice"), self.client("bob")
         source = self.root / "private-name.txt"
         source.write_bytes(b"first private contents")
         object_id = self.upload(alice, source)

@@ -34,7 +34,7 @@ python client.py
 ```
 
 In the CLI, `ping` checks the HTTPS connection, `whoami` shows the logged-in account, and `quit` exits.
-Sessions last 15 minutes. After 5 wrong passwords, an account is locked for 15 minutes.
+Sessions last 15 minutes. The first wrong password opens a five-minute window. The fifth failure in that window locks the account for 15 minutes. Once the lock expires, the next attempt starts with a fresh count.
 You can also open https://127.0.0.1:8443 in a browser; it will warn about the self-signed certificate.
 
 ### Object commands
@@ -58,6 +58,7 @@ until the grant expires. The number passed to `delete` is the expected current
 version, which upload, download, and replace print.
 
 The server keeps SQLite records and encrypted object files in `server-data/`.
+On upgrade from the version that stored plaintext session tokens, the server preserves accounts and objects and asks users to log in again.
 The CLI keeps password-encrypted private keys and its version history in
 `client-data/`. Keep that directory to continue using the same keys and version
 history after restarting the CLI.
@@ -85,6 +86,8 @@ On every other machine, from the repo folder:
 ```bash
 STORE_URL=https://<tailscale-ip>:8443 STORE_CERT=server-cert.pem python client.py
 ```
+
+Use the IP on the server certificate. The CLI requires an HTTPS URL and verifies the server against `STORE_CERT`.
 
 The server is only reachable while that laptop is on and running it.
 
