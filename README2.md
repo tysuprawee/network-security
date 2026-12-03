@@ -1,103 +1,118 @@
-# network-security
+# Running the Secure Object Store
 
-Secure object store for CNT 5410 (Option 1): a Python 3 server and a CLI client.
-The spec is in the GitHub issues (#1–#7). The threat models are the two PDFs in this folder.
+The secure object store for CNT 5410 Option 1 has a Python 3 server and a CLI client.
+See the [implementation overview](README.md) and [security mapping](Security-mapping.md) for the project scope.
 
 ## Setup
+
+Install the dependencies on each machine that runs the server or client.
+
+Set up the virtual environment on macOS or Linux.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-python make_cert.py
+python -m pip install -r requirements.txt
 ```
 
-`make_cert.py` writes `certs/cert.pem` and `certs/key.pem`. Each person runs it once on their own machine; `certs/` is not committed.
+For PowerShell, use the Windows activation script.
 
-## Run
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
 
-Create accounts on the server machine before starting the server (each asks for a password):
+## Local server
+
+Generate the certificate and provision the accounts on the machine that will run the server. Each account command prompts for a password.
 
 ```bash
+python make_cert.py
 python server.py adduser alice
 python server.py adduser bob
-```
-
-Start the server, then the CLI in a second terminal:
-
-```bash
 python server.py
 ```
+
+Run the CLI in a second terminal from the repo folder.
 
 ```bash
 python client.py
 ```
 
-In the CLI, `ping` checks the HTTPS connection, `whoami` shows the logged-in account, and `quit` exits.
-Sessions last 15 minutes. The first wrong password opens a five-minute window. The fifth failure in that window locks the account for 15 minutes. Once the lock expires, the next attempt starts with a fresh count.
-You can also open https://127.0.0.1:8443 in a browser; it will warn about the self-signed certificate.
-
-### Object commands
-
-Open a CLI session for each account and log in once to register its public keys.
-Replace `ID` with the object ID printed by `upload`. Quote paths that contain spaces.
-
-```text
-login alice
-upload notes.txt
-list
-download ID notes-copy.txt
-replace ID notes-updated.txt
-share ID bob 15
-delete ID 2
-logout
-```
-
-The sharing duration is in minutes. Bob can list and download the shared object
-until the grant expires. The number passed to `delete` is the expected current
-version, which upload, download, and replace print.
-
-The server keeps SQLite records and encrypted object files in `server-data/`.
-On upgrade from the version that stored plaintext session tokens, the server preserves accounts and objects and asks users to log in again.
-The CLI keeps password-encrypted private keys and its version history in
-`client-data/`. Keep that directory to continue using the same keys and version
-history after restarting the CLI.
-
-Run the HTTPS integration tests with `python -m unittest -v`.
+By default the server listens on `127.0.0.1:8443` and the CLI trusts `certs/cert.pem`. Use `ping` to check HTTPS, `whoami` to check your session, and `quit` to exit.
 
 ## Shared server over Tailscale
 
-One laptop runs the server. Everyone else reaches it through Tailscale, a free private network between devices, from any Wi-Fi.
-
-Everyone installs Tailscale (https://tailscale.com/download) and signs in. The server owner then shares the server laptop with each person in the Tailscale admin console (Machines → the laptop → Share).
-
-On the server laptop, find its Tailscale IP (`tailscale ip -4`, or the Tailscale menu bar icon), then:
+On the server laptop, get its address with `tailscale ip -4`. Give the client machines access to that laptop through Tailscale. Replace `100.x.y.z` with the server’s Tailscale IP. Reuse the existing certificate if it covers that IP. Otherwise generate and copy a new one.
 
 ```bash
-python make_cert.py <tailscale-ip>
+python make_cert.py 100.x.y.z
 cp certs/cert.pem server-cert.pem
-STORE_HOST=<tailscale-ip> caffeinate -i python server.py
 ```
 
-Commit `server-cert.pem` so everyone has it. The private key in `certs/` never leaves the laptop. Create each person's account there with `python server.py adduser <name>`.
-
-On every other machine, from the repo folder:
+Provision any accounts that are still needed, then start the server.
 
 ```bash
-STORE_URL=https://<tailscale-ip>:8443 STORE_CERT=server-cert.pem python client.py
+python server.py adduser alice
+python server.py adduser bob
+STORE_HOST=100.x.y.z python server.py
 ```
 
-Use the IP on the server certificate. The CLI requires an HTTPS URL and verifies the server against `STORE_CERT`.
+Distribute the public `server-cert.pem` from that run to each client. Keep `certs/key.pem` on the server laptop. The address in `STORE_URL` must match the IP on the certificate.
 
-The server is only reachable while that laptop is on and running it.
+On a macOS or Linux client, start the CLI from the repo folder.
+
+```bash
+STORE_URL=https://100.x.y.z:8443 STORE_CERT=server-cert.pem python client.py
+```
+
+For a PowerShell client, set the environment variables first.
+
+```powershell
+$env:STORE_URL = "https://100.x.y.z:8443"
+$env:STORE_CERT = "server-cert.pem"
+python client.py
+```
+
+The CLI requires HTTPS and verifies the configured certificate. Keep the server laptop on while clients are connected.
+
+## Two-account demo
+
+Open two CLI sessions. Run `login alice` in one and `login bob` in the other. Both accounts register their public keys at login, so Bob must log in before Alice shares an object with him.
+
+In Alice’s session, upload a file, download it, replace it, and share it for one minute. Use existing source files and replace `ID` with the ID printed by `upload`. Quote paths containing spaces.
+
+```text
+upload notes.txt
+list
+download ID alice-copy.txt
+replace ID notes-updated.txt
+share ID bob 1
+```
+
+In Bob’s session, list and download the shared object while the grant is active.
+
+```text
+list
+download ID bob-copy.txt
+```
+
+The download contains the updated file. Verify that Bob’s attempt to `delete ID 2` is denied while the grant is active. After the grant expires, confirm that Bob’s list omits the ID and a download is denied. Alice can then run `delete ID VERSION`, using the version printed by her most recent replacement. End both sessions with `logout`.
+
+## Sessions and data
+
+- Sessions last 15 minutes. The first wrong password opens a five-minute window. The fifth failure in that window locks the account for 15 minutes.
+- The server stores SQLite records and encrypted blobs in `server-data/`. Upgrading from plaintext session tokens preserves accounts and objects and requires users to log in again.
+- The CLI stores password-encrypted private keys and version history in `client-data/`. Keep this directory to continue using the same keys and rollback protection after a restart.
 
 ## Files
 
 | File | What it is |
 | --- | --- |
-| `server.py` | Flask app served over HTTPS on 127.0.0.1:8443 |
-| `client.py` | CLI shell; trusts only `certs/cert.pem` |
-| `make_cert.py` | Creates the self-signed certificate for localhost |
-| `crypto.py` | From the course skeleton: key derivation, AES-GCM, key wrapping |
-| `utils.py` | From the course skeleton: base64 JSON helpers |
-| `objects.py` | From the course skeleton: object IDs and paths |
+| `server.py` | HTTPS server setup and account provisioning |
+| `auth.py`, `object_api.py` | Sessions, object permissions, and HTTP routes |
+| `client.py`, `client_state.py` | CLI, local keys, and version history |
+| `crypto.py`, `utils.py` | Encryption, key wrapping, signatures, and JSON encoding |
+| `database.py`, `objects.py` | SQLite schema and object ID helpers |
+| `make_cert.py` | Creates a self-signed certificate for local and shared-server addresses |

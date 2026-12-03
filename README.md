@@ -1,28 +1,23 @@
 # Secure Object Store
 
-Build a Python 3 CLI and HTTPS server that let multiple users upload, list, download, replace, delete, and share objects. The server controls access. The client encrypts file contents and private metadata, verifies downloads, and remembers the latest object versions it has verified.
+A Python 3 CLI and HTTPS server for uploading, listing, downloading, replacing, deleting, and sharing objects. The server controls access. The client encrypts file contents and private metadata, verifies downloads, and remembers the latest known version of each object.
 
-## Scope
+[Setup, Tailscale configuration, and the two-account demo](README2.md)
 
-This checkout contains the threat models. When the course skeleton is available, reuse its authentication, HTTPS, and version checks. Use SQLite for trusted accounts, sessions, public keys, ownership, and grants. Keep encrypted objects in a separate directory with its own filesystem permissions. The threat model trusts the server application and the SQLite state while treating the object directory as readable and writable by an attacker.
+## Implementation
 
-## Implementation plan
+- **Login and access control.** The CLI verifies the server certificate over HTTPS. The server stores salted password hashes and revocable session token hashes. Login issues a 15-minute cookie with `Secure`, `HttpOnly`, and `SameSite=Strict`. Five failed attempts in a five-minute window lock the account for 15 minutes. The server checks ownership or active grants on every object operation and lists only authorized IDs.
+- **Encrypted objects.** The CLI uses one AES-GCM key per object and a fresh nonce per version. The encrypted payload contains the bytes, filename, author, and timestamps. The client signs the object ID, version, nonce, and ciphertext. Downloads verify the owner’s signature and authenticate the ciphertext before saving plaintext. Private keys and version records stay in local client state.
+- **Replacement and deletion.** The server accepts each object ID once and checks the expected version on replacement or deletion. A replacement stages a new blob before publishing the updated record in SQLite. The client rejects signed objects older than the version in its local history. Deletion marks the object deleted and attempts to remove its blob.
+- **Read-only sharing.** The owner wraps the object key for the recipient and signs a grant covering the recipient, object, permission, expiry, and wrapped key. The server verifies the grant when saving it and checks expiry on access. The recipient verifies the grant before unwrapping the key.
 
-1. **Get login and the owner workflow working.** Require HTTPS with server certificate verification for login and every object request. Store salted hashes using a password-hashing library and cap failed login attempts per account. On login, issue a short-lived random token in a `Secure`, `HttpOnly`, `SameSite=Strict` cookie that the CLI holds in memory. Check the session server-side on each request. Logout revokes the session and clears the cookie. A stolen live token can be used until it expires or is revoked.
+## Verification
 
-   Validate request fields and look up the account and permissions from server-side state. Enforce ownership and grants on every object operation, including listing. List only authorized object IDs so filenames can stay inside the encrypted payload. Accept each new object ID only once so a retry cannot create a second object.
-2. **Encrypt and verify on the client.** Generate a key per object and use AES-GCM with a fresh nonce on each upload or replacement. Encrypt the file together with its filename, author, and timestamps. Keep private keys on the client and register public keys through the authenticated server. Sign the object ID, version, nonce, and ciphertext in an agreed format. On download, check the requested ID, verify the signature against the owner's registered key, and authenticate the ciphertext before writing any plaintext. Store the owner's wrapped object key so the owner can decrypt after restarting the CLI.
-3. **Add replacement, rollback checks, and deletion.** Require the expected current version on replacement and deletion. Stage each new encrypted blob before updating its SQLite record with a version check so a stale write leaves the current object intact. Locally persist the highest known version after a verified download or a confirmed upload or replacement. Reject downloads older than that version. For owner deletion, mark the object deleted in SQLite and remove the blob. Treat a missing blob as an error. Rollback detection on the client starts once it knows a version, and deletion from storage can make an object unavailable.
-4. **Add read-only sharing and basic logs.** Have the owner wrap the object key for a recipient's public key and sign a grant binding the object, recipient, read permission, expiry, and wrapped key. Check the grant and expiry on the server before listing or serving a shared object. The recipient verifies the grant before unwrapping the key and uses the same download checks as the owner. Owners handle replacement and deletion. Grant expiry ends future server access, and recipients can retain data they already received. Log the account, operation, object ID, and result without including tokens, filenames, or contents.
+Follow the [two-account demo](README2.md#two-account-demo) to exercise the encrypted workflow, owner permissions, sharing expiry, and deletion. It works against a local server or the [shared server over Tailscale](README2.md#shared-server-over-tailscale).
 
-## Done when
+## Threat model
 
-- Two local accounts can demonstrate upload, list, download, replacement, deletion, and sharing over HTTPS. An expired grant blocks further access, and a recipient cannot replace or delete a shared object.
-- Login sets the session cookie and logout clears it. The server rejects expired or revoked sessions, and repeated failed logins hit the configured limit. The CLI rejects an untrusted server certificate.
-- A second account sees only authorized object IDs and cannot gain access by changing request fields. Repeated creates with the same ID and stale writes leave the current objects intact.
-- Stored objects contain encrypted file contents and private metadata. The client rejects modified bytes, an envelope belonging to a different object, and an older valid version after it has verified a newer one. A missing blob produces a clear error.
-
-## Source documents
+The model trusts the server application and its SQLite records, including the public-key directory. It treats the separate object directory as readable and writable by an attacker. [Security controls and their limits](Security-mapping.md)
 
 - [Preliminary threat model](annotated-prelim_threatmodel_template__1_.pdf)
 - [Expanded threat model](annotated-expanded_threatmodel_template%20%281%29.pdf)

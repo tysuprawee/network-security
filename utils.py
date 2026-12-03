@@ -1,27 +1,6 @@
 import base64
 import json
-import os
 
-
-def read_json(filepath):
-    assert os.path.exists(filepath), f"File not found: {filepath}"
-    with open(filepath, 'r') as f:
-        return json.load(f)
-
-def write_json(filepath, data):
-    assert isinstance(data, dict), "Data must be a dictionary"
-    with open(filepath, 'w', encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-
-def write_json_atomic(filepath, data):
-    temp_path = filepath + ".tmp"
-    try:
-        with open(temp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(temp_path, filepath)
-    finally:
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
 
 def bytes_to_b64(data):
     assert isinstance(data, bytes), "Input must be bytes"
