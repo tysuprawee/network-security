@@ -4,7 +4,6 @@ from pathlib import Path
 
 from flask import current_app, g
 
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     username TEXT PRIMARY KEY,
@@ -40,25 +39,24 @@ CREATE TABLE IF NOT EXISTS grants (
 );
 """
 
-
 def connect(path):
-    db = sqlite3.connect(path)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
-    return db
-
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
 
 def init_database(app, data_dir):
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    db_path = data_dir / "store.sqlite3"
     blob_dir = data_dir / "objects"
     blob_dir.mkdir(exist_ok=True, mode=0o700)
-    app.config.update(DATABASE=data_dir / "store.sqlite3", BLOB_DIR=blob_dir)
-    with closing(connect(app.config["DATABASE"])) as db:
+
+    app.config.update(DATABASE=db_path, BLOB_DIR=blob_dir)
+    with closing(connect(db_path)) as db:
         db.executescript(SCHEMA)
         upgrade_auth_schema(db)
     app.teardown_appcontext(close_db)
-
 
 def upgrade_auth_schema(db):
     with db:
@@ -74,12 +72,10 @@ def upgrade_auth_schema(db):
             db.execute("DELETE FROM sessions")
             db.execute("ALTER TABLE sessions RENAME COLUMN token TO token_hash")
 
-
 def get_db():
     if "db" not in g:
         g.db = connect(current_app.config["DATABASE"])
     return g.db
-
 
 def close_db(_error):
     db = g.pop("db", None)

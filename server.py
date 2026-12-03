@@ -13,6 +13,7 @@ from object_api import object_api
 BASE_DIR = Path(__file__).resolve().parent
 CERT_FILE = BASE_DIR / "certs" / "cert.pem"
 KEY_FILE = BASE_DIR / "certs" / "key.pem"
+
 HOST = os.environ.get("STORE_HOST", "127.0.0.1")
 PORT = 8443
 
@@ -30,19 +31,18 @@ INDEX_HTML = """<!doctype html>
 def index():
     return INDEX_HTML
 
-
 def http_error(error):
     return jsonify(error=error.description), error.code
 
 
 def create_app(data_dir=BASE_DIR / "server-data"):
-    app = Flask(__name__)
-    init_database(app, data_dir)
-    app.register_blueprint(auth, url_prefix="/api")
-    app.register_blueprint(object_api, url_prefix="/api")
-    app.add_url_rule("/", view_func=index)
-    app.register_error_handler(HTTPException, http_error)
-    return app
+    web_app = Flask(__name__)
+    init_database(web_app, data_dir)
+    web_app.register_blueprint(auth, url_prefix="/api")
+    web_app.register_blueprint(object_api, url_prefix="/api")
+    web_app.add_url_rule("/", view_func=index)
+    web_app.register_error_handler(HTTPException, http_error)
+    return web_app
 
 
 app = create_app()
@@ -58,8 +58,9 @@ if __name__ == "__main__":
                 raise SystemExit(str(error))
         print(f"Added user {username}")
     elif len(sys.argv) == 1:
-        if not (CERT_FILE.exists() and KEY_FILE.exists()):
+        if not CERT_FILE.exists() or not KEY_FILE.exists():
             raise SystemExit("No certificate found. Run: python make_cert.py")
-        app.run(host=HOST, port=PORT, ssl_context=(str(CERT_FILE), str(KEY_FILE)))
+        cert_paths = (str(CERT_FILE), str(KEY_FILE))
+        app.run(host=HOST, port=PORT, ssl_context=cert_paths)
     else:
         raise SystemExit("Usage: python server.py [adduser <username>]")

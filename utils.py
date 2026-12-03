@@ -1,6 +1,8 @@
 import base64
 import json
 
+_BYTES_SUFFIX = '_b64'
+
 
 def bytes_to_b64(data):
     assert isinstance(data, bytes), "Input must be bytes"
@@ -15,18 +17,16 @@ def serialize_command(command_dc):
     """Encode byte fields as Base64 and sort keys for signatures."""
     def encode_fields(value):
         if isinstance(value, dict):
-            result = {}
-
+            encoded = {}
             for key, item in value.items():
-                if key.endswith("_b64"):
+                if key.endswith(_BYTES_SUFFIX):
                     raise ValueError("Keys ending in _b64 are reserved")
 
                 if isinstance(item, bytes):
-                    result[f"{key}_b64"] = bytes_to_b64(item)
+                    encoded[f"{key}{_BYTES_SUFFIX}"] = bytes_to_b64(item)
                 else:
-                    result[key] = encode_fields(item)
-
-            return result
+                    encoded[key] = encode_fields(item)
+            return encoded
 
         if isinstance(value, list):
             return [encode_fields(item) for item in value]
@@ -41,24 +41,21 @@ def serialize_command(command_dc):
 
 def deserialize_command(text):
     """Decode byte fields and reject duplicate keys."""
-    def _decode_object(pairs):
-        result = {}
-
+    def decode_fields(pairs):
+        fields = {}
         for key, value in pairs:
-            if key.endswith("_b64"):
-                key = key[:-4]
-
+            if key.endswith(_BYTES_SUFFIX):
+                key = key[:-len(_BYTES_SUFFIX)]
                 if not isinstance(value, str):
                     raise ValueError("Base64 field must contain a string")
                 value = b64_to_bytes(value)
 
-            if key in result:
+            if key in fields:
                 raise ValueError("Duplicate or conflicting field")
-            result[key] = value
-
-        return result
-
-    command = json.loads(text, object_pairs_hook=_decode_object)
+            fields[key] = value
+        return fields
+        
+    command = json.loads(text, object_pairs_hook=decode_fields)
     if not isinstance(command, dict):
         raise ValueError("Command must be a dictionary")
 

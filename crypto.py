@@ -2,7 +2,7 @@ import secrets
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -17,6 +17,8 @@ NONCE_BYTES = 12
 GCM_TAG_BYTES = 16
 SIGNATURE_BYTES = 64
 OBJECT_KEY_BYTES = 32
+X25519_PUBLIC_KEY_BYTES = 32
+WRAPPED_CEK_BYTES = OBJECT_KEY_BYTES + GCM_TAG_BYTES
 
 
 def object_context(object_id, version):
@@ -32,11 +34,13 @@ def sign_encrypt(object_id_bytes, data, private_key, *, version=1, cek=None):
     """Return the nonce, ciphertext, and signature as a blob, plus the object key."""
     if cek is None:
         cek = AESGCM.generate_key(bit_length=OBJECT_KEY_BYTES * 8)
+
     context = object_context(object_id_bytes, version)
     nonce = secrets.token_bytes(NONCE_BYTES)
-    encrypted = nonce + AESGCM(cek).encrypt(nonce, data, context)
-    signature = private_key.sign(SECURE_STORAGE_PAYLOAD_PREFIX + context + encrypted)
-    return encrypted + signature, cek
+    ciphertext = AESGCM(cek).encrypt(nonce, data, context)
+    nonce_and_ciphertext = nonce + ciphertext
+    signature = private_key.sign(SECURE_STORAGE_PAYLOAD_PREFIX + context + nonce_and_ciphertext)
+    return nonce_and_ciphertext + signature, cek
 
 
 def verify_object_signature(object_id_bytes, ciphertext, public_key, *, version=1):
@@ -44,8 +48,9 @@ def verify_object_signature(object_id_bytes, ciphertext, public_key, *, version=
     if not isinstance(ciphertext, bytes) or len(ciphertext) < minimum_blob_size:
         raise ValueError("invalid object ciphertext")
     context = object_context(object_id_bytes, version)
-    encrypted, signature = ciphertext[:-SIGNATURE_BYTES], ciphertext[-SIGNATURE_BYTES:]
-    public_key.verify(signature, SECURE_STORAGE_PAYLOAD_PREFIX + context + encrypted)
+    nonce_and_ciphertext = ciphertext[:-SIGNATURE_BYTES]
+    signature = ciphertext[-SIGNATURE_BYTES:]
+    public_key.verify(signature, SECURE_STORAGE_PAYLOAD_PREFIX + context + nonce_and_ciphertext)
 
 
 def decrypt_verify(object_id_bytes, ciphertext, cek, public_key, *, version=1):
@@ -55,23 +60,24 @@ def decrypt_verify(object_id_bytes, ciphertext, cek, public_key, *, version=1):
         context = object_context(object_id_bytes, version)
         nonce = ciphertext[:NONCE_BYTES]
         encrypted = ciphertext[NONCE_BYTES:-SIGNATURE_BYTES]
-        data = AESGCM(cek).decrypt(nonce, encrypted, context)
+        plaintext = AESGCM(cek).decrypt(nonce, encrypted, context)
     except (InvalidSignature, InvalidTag, ValueError):
         return None, "object failed verification"
-    return data, "ok"
+    return plaintext, "ok"
 
 
 def sign_grant(grant, private_key):
-    message = utils.serialize_command(grant).encode("utf-8")
-    return {**grant, "signature": private_key.sign(GRANT_PREFIX + message)}
+    grant_bytes = utils.serialize_command(grant).encode("utf-8")
+    return {**grant, "signature": private_key.sign(GRANT_PREFIX + grant_bytes)}
 
 
 def verify_grant(grant, public_key):
-    message = {key: value for key, value in grant.items() if key != "signature"}
+    signed_fields = {key: value for key, value in grant.items() if key != "signature"}
     signature = grant.get("signature")
     if not isinstance(signature, bytes):
         raise ValueError("missing grant signature")
-    public_key.verify(signature, GRANT_PREFIX + utils.serialize_command(message).encode("utf-8"))
+    message = utils.serialize_command(signed_fields).encode("utf-8")
+    public_key.verify(signature, GRANT_PREFIX + message)
 
 
 def wrap_cek(object_id_bytes, cek, recipient_public_keys):
@@ -84,14 +90,11 @@ def wrap_cek(object_id_bytes, cek, recipient_public_keys):
     headers = []
     for recipient_public_key in recipient_public_keys:
         ephemeral_private_key = x25519.X25519PrivateKey.generate()
-
         recipient_bytes = recipient_public_key.public_bytes_raw()
         ephemeral_bytes = ephemeral_private_key.public_key().public_bytes_raw()
 
         context = SECURE_STORAGE_CEK_WRAP_PREFIX + ephemeral_bytes + recipient_bytes + object_id_bytes
-
         shared_secret = ephemeral_private_key.exchange(recipient_public_key)
-
         wrapping_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=context).derive(shared_secret)
 
         nonce = secrets.token_bytes(NONCE_BYTES)
@@ -123,7 +126,7 @@ def unwrap_cek(object_id_bytes, headers, private_key):
             continue
 
         ephemeral_bytes = header.get("ephemeral_public_key")
-        if not isinstance(ephemeral_bytes, bytes) or len(ephemeral_bytes) != 32:
+        if not isinstance(ephemeral_bytes, bytes) or len(ephemeral_bytes) != X25519_PUBLIC_KEY_BYTES:
             return None, "invalid ephemeral bytes"
         try:
             ephemeral_public_key = x25519.X25519PublicKey.from_public_bytes(ephemeral_bytes)
@@ -136,14 +139,13 @@ def unwrap_cek(object_id_bytes, headers, private_key):
             return None, "invalid nonce"
 
         wrapped_cek = header.get("wrapped_cek")
-        if not isinstance(wrapped_cek, bytes) or len(wrapped_cek) != OBJECT_KEY_BYTES + GCM_TAG_BYTES:
+        if not isinstance(wrapped_cek, bytes) or len(wrapped_cek) != WRAPPED_CEK_BYTES:
             return None, "invalid wrapped cek"
 
         context = SECURE_STORAGE_CEK_WRAP_PREFIX + ephemeral_bytes + recipient_bytes + object_id_bytes
 
         try:
             wrapping_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=context).derive(shared_secret)
-
             cek = AESGCM(wrapping_key).decrypt(nonce, wrapped_cek, associated_data=context)
         except InvalidTag:
             return None, "invalid tag"

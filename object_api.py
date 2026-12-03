@@ -6,22 +6,22 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from flask import Blueprint, Response, abort, current_app, request
 
 from auth import authenticated_user, valid_username
-from crypto import verify_grant, verify_object_signature
+from crypto import (
+    NONCE_BYTES, WRAPPED_CEK_BYTES, X25519_PUBLIC_KEY_BYTES,
+    verify_grant, verify_object_signature,
+)
 from database import get_db
-from objects import Objects
+from objects import Objects, valid_version
 from utils import deserialize_command, serialize_command
 
-
 object_api = Blueprint("object_api", __name__)
-MAX_VERSION = (1 << 63) - 1
+
 WRAPPED_KEY_FIELDS = {
-    "recipient_public_key": 32,
-    "ephemeral_public_key": 32,
-    "nonce": 12,
-    "wrapped_cek": 48,
+    "recipient_public_key": X25519_PUBLIC_KEY_BYTES,
+    "ephemeral_public_key": X25519_PUBLIC_KEY_BYTES,
+    "nonce": NONCE_BYTES,
+    "wrapped_cek": WRAPPED_CEK_BYTES,
 }
-
-
 def read_message():
     if not request.is_json:
         abort(415, "Expected a JSON request.")
@@ -30,15 +30,13 @@ def read_message():
     except (ValueError, RecursionError):
         abort(400, "Invalid request body.")
 
-
 def message(fields, status=200):
     return Response(serialize_command(fields), status=status, mimetype="application/json")
 
 
 def public_keys(username):
-    row = get_db().execute(
-        "SELECT signing_key, wrapping_key FROM accounts WHERE username = ?", (username,)
-    ).fetchone()
+    row = get_db().execute("SELECT signing_key, wrapping_key FROM accounts WHERE username = ?",
+                           (username,)).fetchone()
     if row is None or row["signing_key"] is None:
         abort(404, "Public keys are unavailable.")
     return dict(row)
@@ -47,12 +45,11 @@ def public_keys(username):
 @object_api.put("/keys")
 def register_keys():
     username = authenticated_user()
-    fields = read_message()
-    signing_key = fields.get("signing_key")
-    wrapping_key = fields.get("wrapping_key")
+    body = read_message()
+    signing_key = body.get("signing_key")
+    wrapping_key = body.get("wrapping_key")
     if any(not isinstance(key, bytes) or len(key) != 32 for key in (signing_key, wrapping_key)):
         abort(400, "Invalid public keys.")
-
     db = get_db()
     with db:
         db.execute(
@@ -71,21 +68,15 @@ def get_keys(username):
     return message(public_keys(username))
 
 
-def valid_version(version):
-    return type(version) is int and 0 < version <= MAX_VERSION
-
-
 def validate_wrapped_key(header, recipient_key):
     if not isinstance(header, dict) or header.keys() != WRAPPED_KEY_FIELDS.keys():
         abort(400, "Invalid wrapped object key.")
-    if any(
-        not isinstance(header[name], bytes) or len(header[name]) != size
-        for name, size in WRAPPED_KEY_FIELDS.items()
-    ):
-        abort(400, "Invalid wrapped object key.")
+    for field, expected_size in WRAPPED_KEY_FIELDS.items():
+        value = header[field]
+        if not isinstance(value, bytes) or len(value) != expected_size:
+            abort(400, "Invalid wrapped object key.")
     if header["recipient_public_key"] != recipient_key:
         abort(400, "Wrapped object key is for a different account.")
-
 
 def validate_blob(owner, object_id, version, blob):
     key = Ed25519PublicKey.from_public_bytes(public_keys(owner)["signing_key"])
@@ -100,7 +91,6 @@ def find_object(object_id, owner=None):
     if row is None or (owner is not None and row["owner"] != owner):
         abort(404, "Object not found.")
     return row
-
 
 def blob_path(blob_id):
     return current_app.config["BLOB_DIR"] / blob_id
@@ -143,8 +133,11 @@ def publish_blob(db, object_id, owner, version, wrapped_key, blob):
 @object_api.post("/objects")
 def upload():
     owner = authenticated_user()
-    fields = read_message()
-    object_id, blob, wrapped_key = fields.get("id"), fields.get("blob"), fields.get("wrapped_key")
+    payload = read_message()
+    object_id = payload.get("id")
+    blob = payload.get("blob")
+    wrapped_key = payload.get("wrapped_key")
+
     if not Objects.is_valid_id(object_id):
         abort(400, "Invalid object ID.")
     validate_blob(owner, object_id, 1, blob)
@@ -181,17 +174,17 @@ def download(object_id):
         # A replacement could unlink this blob while the download is reading it.
         db.execute("BEGIN IMMEDIATE")
         row = find_object(object_id)
-        result = {"id": object_id, "version": row["version"], "owner": row["owner"]}
+        reply = {"id": object_id, "version": row["version"], "owner": row["owner"]}
         if row["owner"] == username:
-            result["wrapped_key"] = deserialize_command(row["wrapped_key"])
+            reply["wrapped_key"] = deserialize_command(row["wrapped_key"])
         else:
-            grant = db.execute(
+            grant_row = db.execute(
                 "SELECT grant FROM grants WHERE object_id = ? AND recipient = ? AND expires_at > ?",
                 (object_id, username, int(time.time())),
             ).fetchone()
-            if grant is None:
+            if grant_row is None:
                 abort(404, "Object not found.")
-            result["grant"] = deserialize_command(grant["grant"])
+            reply["grant"] = deserialize_command(grant_row["grant"])
 
         try:
             blob = blob_path(row["blob_id"]).read_bytes()
@@ -201,7 +194,7 @@ def download(object_id):
             abort(503, "Object data is unavailable.")
         if hashlib.sha256(blob).digest() != row["digest"]:
             abort(409, "Stored object failed integrity verification.")
-    return message({**result, "blob": blob})
+    return message({**reply, "blob": blob})
 
 
 def require_version(row, expected_version):
@@ -209,7 +202,6 @@ def require_version(row, expected_version):
         abort(400, "Expected a valid version.")
     if row["version"] != expected_version:
         abort(409, "Object version has changed.")
-
 
 @object_api.put("/objects/<object_id>")
 def replace(object_id):
@@ -234,22 +226,22 @@ def replace(object_id):
 def delete(object_id):
     owner = authenticated_user()
     expected_version = read_message().get("expected_version")
-    db = get_db()
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    conn = get_db()
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = find_object(object_id, owner)
         require_version(row, expected_version)
-        db.execute("UPDATE objects SET deleted = 1 WHERE id = ?", (object_id,))
-        db.execute("DELETE FROM grants WHERE object_id = ?", (object_id,))
+        conn.execute("UPDATE objects SET deleted = 1 WHERE id = ?", (object_id,))
+        conn.execute("DELETE FROM grants WHERE object_id = ?", (object_id,))
     discard_blob(blob_path(row["blob_id"]))
     return message({"id": object_id})
-
 
 @object_api.put("/objects/<object_id>/share")
 def share(object_id):
     owner = authenticated_user()
     grant = read_message()
-    recipient, expires_at = grant.get("recipient"), grant.get("expires_at")
+    recipient = grant.get("recipient")
+    expires_at = grant.get("expires_at")
     if (
         grant.keys() != {"id", "recipient", "permission", "expires_at", "wrapped_key", "signature"}
         or grant["id"] != object_id

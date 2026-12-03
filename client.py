@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 
 from client_state import ClientState
 from crypto import decrypt_verify, sign_encrypt, sign_grant, unwrap_cek, verify_grant, wrap_cek
-from objects import Objects
+from objects import Objects, valid_version
 from utils import deserialize_command, serialize_command
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -64,9 +64,7 @@ class Client(cmd.Cmd):
 
     def request(self, method, path, fields=None):
         response = self.http.request(
-            method,
-            self.server_url + "/api" + path,
-            timeout=15,
+            method, self.server_url + "/api" + path, timeout=15,
             allow_redirects=False,
             data=None if fields is None else serialize_command(fields),
             headers={"Content-Type": "application/json"},
@@ -85,6 +83,7 @@ class Client(cmd.Cmd):
         lexer = shlex.shlex(arg, posix=True)
         lexer.whitespace_split = True
         lexer.commenters = ""
+        # Keep backslashes in Windows paths.
         lexer.escape = ""
         values = list(lexer)
         if len(values) != count:
@@ -139,26 +138,27 @@ class Client(cmd.Cmd):
 
     def do_ping(self, arg):
         """ping: check that the server is reachable over HTTPS."""
-        response = self.http.get(
-            self.server_url + "/", timeout=5, allow_redirects=False, verify=self.http.verify,
-        )
-        print(f"Server replied {response.status_code}.")
+        reply = self.http.get(self.server_url + "/", timeout=5,
+                              allow_redirects=False, verify=self.http.verify)
+        print(f"Server replied {reply.status_code}.")
 
     def encrypt_file(self, object_id, path, version, cek=None):
         path = Path(path)
-        payload = serialize_command({
+        file_data = {
             "filename": path.name,
             "author": self.username,
             "modified_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "contents": path.read_bytes(),
-        }).encode("utf-8")
+        }
+        payload = serialize_command(file_data).encode("utf-8")
         return sign_encrypt(bytes.fromhex(object_id), payload, self.signing_key, version=version, cek=cek)
 
     def do_upload(self, arg):
         """upload FILE: encrypt and store a new object."""
         self.require_login()
         path, = self.arguments(arg, 1, "upload FILE")
+
         object_id = Objects.new_id()
         blob, cek = self.encrypt_file(object_id, path, 1)
         wrapped_key, = wrap_cek(bytes.fromhex(object_id), cek, [self.wrapping_key.public_key()])
@@ -176,12 +176,11 @@ class Client(cmd.Cmd):
         self.require_login()
         record = self.request("GET", self.object_path(object_id))
         version = record.get("version")
-        if record.get("id") != object_id or type(version) is not int or not 0 < version < (1 << 63):
+        if record.get("id") != object_id or not valid_version(version):
             raise ValueError("Server returned an unexpected object or version.")
         owner = record["owner"]
-        signing_key = ed25519.Ed25519PublicKey.from_public_bytes(
-            self.request("GET", f"/keys/{owner}")["signing_key"]
-        )
+        owner_keys = self.request("GET", f"/keys/{owner}")
+        signing_key = ed25519.Ed25519PublicKey.from_public_bytes(owner_keys["signing_key"])
         if owner == self.username:
             wrapped_key = record.get("wrapped_key")
         else:
@@ -210,29 +209,31 @@ class Client(cmd.Cmd):
         if plaintext is None:
             raise ValueError(error)
         payload = deserialize_command(plaintext)
-        if not isinstance(payload.get("contents"), bytes):
+        contents = payload.get("contents")
+        if not isinstance(contents, bytes):
             raise ValueError("Object payload has no file contents.")
         self.state.remember_version(self.username, object_id, version, reject_older=True)
-        return payload["contents"], cek, version, owner
+        return contents, cek, version, owner
 
     def do_download(self, arg):
         """download OBJECT_ID FILE: verify an object and save it to a new file."""
-        object_id, path = self.arguments(arg, 2, "download OBJECT_ID FILE")
+        object_id, dest = self.arguments(arg, 2, "download OBJECT_ID FILE")
         contents, _, version, _ = self.verified_object(object_id)
-        with Path(path).open("xb") as output:
+        with Path(dest).open("xb") as output:
             output.write(contents)
-        print(f"Saved {path} (version {version}).")
+        print(f"Saved {dest} (version {version}).")
 
     def do_replace(self, arg):
         """replace OBJECT_ID FILE: upload a new version of an object you own."""
-        object_id, path = self.arguments(arg, 2, "replace OBJECT_ID FILE")
+        object_id, source = self.arguments(arg, 2, "replace OBJECT_ID FILE")
         _, cek, version, owner = self.verified_object(object_id)
         if owner != self.username:
             raise ValueError("Only the owner can replace this object.")
-        blob, _ = self.encrypt_file(object_id, path, version + 1, cek)
+        next_version = version + 1
+        blob, _ = self.encrypt_file(object_id, source, next_version, cek)
         self.request("PUT", self.object_path(object_id), {"expected_version": version, "blob": blob})
-        self.state.remember_version(self.username, object_id, version + 1)
-        print(f"{object_id} version {version + 1}")
+        self.state.remember_version(self.username, object_id, next_version)
+        print(f"{object_id} version {next_version}")
 
     def do_delete(self, arg):
         """delete OBJECT_ID VERSION: delete an object you own at its expected version."""

@@ -15,6 +15,12 @@ A Python 3 CLI and HTTPS server for uploading, listing, downloading, replacing, 
 
 Follow the [two-account demo](README2.md#two-account-demo) to exercise the encrypted workflow, owner permissions, sharing expiry, and deletion. It works against a local server or the [shared server over Tailscale](README2.md#shared-server-over-tailscale).
 
+There are also a few small tests for login failures, session cleanup, encryption tampering, and key wrapping:
+
+```bash
+python -m unittest
+```
+
 ## Threat model
 
 The model trusts the server application and its SQLite records, including the public-key directory. It treats the separate object directory as readable and writable by an attacker. [Security controls and their limits](Security-mapping.md)
