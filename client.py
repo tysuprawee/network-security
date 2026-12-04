@@ -27,7 +27,8 @@ class Client(cmd.Cmd):
     prompt = "store> "
 
     def __init__(self, server_url=SERVER_URL, cert_file=CERT_FILE, state_file=STATE_FILE):
-        super().__init__()
+        # No tab completion, so cmd never imports readline (it crashes on some Windows setups).
+        super().__init__(completekey=None)
         url = urlsplit(server_url)
         if (
             url.scheme != "https"
